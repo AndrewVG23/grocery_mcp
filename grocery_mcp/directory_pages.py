@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
@@ -22,7 +24,13 @@ CONTACT = "vangilder.andrew@gmail.com"
 
 
 def public_host() -> str:
-    return public_base_url() or DEFAULT_HOST
+    configured = public_base_url()
+    if configured:
+        return configured
+    local = os.environ.get("GROCERY_LINK_HOST", "").strip().rstrip("/")
+    if local:
+        return local
+    return DEFAULT_HOST
 
 
 def _page(title: str, body: str) -> str:
@@ -46,10 +54,9 @@ code {{ font-size: 0.95em; }}
 
 
 def register_directory_pages(mcp) -> None:
-    host = public_host()
-
     @mcp.custom_route("/listing/docs", methods=["GET"])
     async def listing_docs(_: Request) -> HTMLResponse:
+        host = public_host()
         body = _page(
             "Grocery MCP",
             f"""<h1>Grocery MCP</h1>
@@ -66,6 +73,7 @@ open <strong>Admin → Test Profile</strong> and complete OAuth once so Glama ca
 
     @mcp.custom_route("/listing/support", methods=["GET"])
     async def listing_support(_: Request) -> HTMLResponse:
+        host = public_host()
         body = _page(
             "Support",
             f"""<h1>Support</h1>
@@ -97,6 +105,7 @@ open <strong>Admin → Test Profile</strong> and complete OAuth once so Glama ca
 
     @mcp.custom_route("/.well-known/mcp/server-card.json", methods=["GET"])
     async def server_card(_: Request) -> JSONResponse:
+        host = public_host()
         return JSONResponse(
             {
                 "serverInfo": {
@@ -127,6 +136,7 @@ open <strong>Admin → Test Profile</strong> and complete OAuth once so Glama ca
 
     @mcp.custom_route("/outpost-cart/{cart_id}", methods=["GET"])
     async def outpost_cart_page(request: Request) -> HTMLResponse | RedirectResponse:
+        host = public_host()
         cart_id = request.path_params["cart_id"]
         plan = await load_outpost_cart(cart_id)
         if plan is None:

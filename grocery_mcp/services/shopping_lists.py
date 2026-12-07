@@ -301,6 +301,132 @@ class ShoppingListService:
             ),
         )
 
+    async def _location_for(self, retailer: RetailerId, location_id: str | None):
+        provider = self.providers.get(retailer)
+        if provider is None:
+            raise ProviderError(f"Unsupported retailer: {retailer}")
+        locations = await provider.locations()
+        if not locations:
+            raise ProviderError(f"No locations configured for {retailer.value}")
+        location = next((candidate for candidate in locations if candidate.id == location_id), locations[0])
+        if location_id and location.id != location_id:
+            raise ProviderError(f"Unknown {retailer.value} location: {location_id}")
+        return provider, location
+
+    async def _best_match(self, provider: RetailerProvider, item: GroceryItem, location_id: str):
+        try:
+            matches = await provider.search(item, location_id=location_id, limit=5)
+        except ProviderError:
+            return None
+        available = [
+            match for match in matches if match.product_id and match.available is not False
+        ]
+        if not available:
+            return None
+        return min(
+            available,
+            key=lambda match: (
+                match.price is None,
+                match.price if match.price is not None else 0,
+                -match.confidence,
+            ),
+        )
+
+    async def plan_carts(
+        self,
+        items: list[GroceryItem],
+        kettle_location_id: str | None = None,
+        outpost_location_id: str | None = None,
+    ) -> dict:
+        """Assign each item to the store that can sell it, preferring the lower price."""
+        preferred = {
+            RetailerId.KETTLE_RANGE: kettle_location_id,
+            RetailerId.OUTPOST: outpost_location_id,
+        }
+        locations = {}
+        for retailer, location_id in preferred.items():
+            if retailer not in self.providers:
+                continue
+            _provider, location = await self._location_for(retailer, location_id)
+            locations[retailer] = location
+        grouped: dict[RetailerId, list[dict]] = {retailer: [] for retailer in locations}
+        unmatched: list[str] = []
+        for item in normalize_items(items):
+            choices = []
+            for retailer, location in locations.items():
+                match = await self._best_match(self.providers[retailer], item, location.id)
+                if match is not None:
+                    choices.append((retailer, match))
+            if not choices:
+                unmatched.append(item.name)
+                continue
+            retailer, match = min(
+                choices,
+                key=lambda pair: (
+                    pair[1].price is None,
+                    pair[1].price if pair[1].price is not None else 0,
+                    -pair[1].confidence,
+                ),
+            )
+            grouped[retailer].append(
+                {
+                    "name": item.name,
+                    "quantity": item.quantity,
+                    "unit": item.unit,
+                    "product_name": match.name,
+                    "price_text": match.price_text,
+                    "product_url": match.product_url,
+                    "product_id": match.product_id,
+                }
+            )
+        carts = []
+        for retailer, lines in grouped.items():
+            if not lines:
+                continue
+            carts.append(
+                {
+                    "retailer": retailer.value,
+                    "location": locations[retailer].model_dump(mode="json"),
+                    "lines": lines,
+                }
+            )
+        return {"carts": carts, "unmatched": unmatched}
+
+    async def start_spanning_checkout(
+        self,
+        items: list[GroceryItem],
+        kettle_location_id: str | None = None,
+        outpost_location_id: str | None = None,
+    ) -> dict:
+        """Fill one cart at each store that has some of the list."""
+        plan = await self.plan_carts(items, kettle_location_id, outpost_location_id)
+        if not plan["carts"]:
+            raise ProviderError("Nothing in stock matched this list.")
+        started = []
+        errors = []
+        for cart in plan["carts"]:
+            request = HandoffRequest(
+                retailer=RetailerId(cart["retailer"]),
+                location_id=cart["location"]["id"],
+                items=[
+                    GroceryItem(
+                        name=line["name"],
+                        quantity=line["quantity"],
+                        unit=line.get("unit"),
+                    )
+                    for line in cart["lines"]
+                ],
+            )
+            try:
+                checkout = await self.start_checkout(request)
+            except ProviderError as exc:
+                errors.append(f"{cart['retailer']}: {exc}")
+                continue
+            started.append(checkout.model_dump(mode="json"))
+        if not started:
+            raise ProviderError(errors[0] if errors else "Nothing in stock matched this list.")
+        return {"carts": started, "unmatched": plan["unmatched"], "errors": errors}
+
     async def get_handoff(self, handoff_id: str) -> GroceryHandoff | None:
         handoff = self._handoffs.get(handoff_id)
         if handoff is not None:

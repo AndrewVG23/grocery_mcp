@@ -28,10 +28,12 @@ from grocery_mcp.services.shopping_lists import service
 mcp = FastMCP(
     name="grocery",
     instructions=(
-        "Search Kettle Range and Outpost. To place an order, call start_grocery_checkout "
-        "and give the shopper checkout_url. Kettle Range opens a filled cart on the store "
-        "site. Outpost returns one https link that opens the cart the server "
-        "already filled. Do not ask "
+        "Search Kettle Range and Outpost. To place an order across both stores, call "
+        "plan_grocery_carts and then start_grocery_checkouts. Each item goes to the store "
+        "that has it, and the lower price wins when both do. Give the shopper each "
+        "checkout_url. For one store, call start_grocery_checkout. Kettle Range opens a "
+        "filled cart on the store site. Outpost returns one https link that opens the cart "
+        "the server already filled. Do not ask "
         "for a card number. Do not say the order is placed until the shopper finishes "
         "checkout on the retailer site. "
         "To print a menu, you write the Menu JSON yourself. This server does not invent it. "
@@ -156,6 +158,60 @@ async def start_grocery_checkout(
     except (ValueError, ProviderError) as exc:
         return {"error": str(exc)}
     return checkout.model_dump(mode="json")
+
+
+@mcp.tool(meta={"ui": {"resourceUri": PRODUCTS_UI, "visibility": ["model", "app"]}})
+async def plan_grocery_carts(
+    items: list[dict[str, Any]],
+    kettle_location_id: str | None = None,
+    outpost_location_id: str | None = None,
+) -> dict[str, Any]:
+    """Split a grocery list across Kettle Range and Outpost without filling carts.
+
+    Each item is assigned to the store that has it. When both stores have it, the
+    lower price is chosen. The result is a plan the shopper can review. Call
+    start_grocery_checkouts with the same items to fill the carts.
+
+    Args:
+        items: Grocery items with ``name`` and optional quantity/unit/brand/notes.
+        kettle_location_id: Kettle Range ``milwaukee`` or ``elm_grove``.
+        outpost_location_id: Outpost ``capitol``, ``state``, ``bay_view``, or ``mequon``.
+    """
+    try:
+        return await service.plan_carts(
+            _grocery_items(items),
+            kettle_location_id,
+            outpost_location_id,
+        )
+    except (ValueError, ProviderError) as exc:
+        return {"error": str(exc)}
+
+
+@mcp.tool()
+async def start_grocery_checkouts(
+    items: list[dict[str, Any]],
+    kettle_location_id: str | None = None,
+    outpost_location_id: str | None = None,
+) -> dict[str, Any]:
+    """Fill a Kettle Range cart and an Outpost cart for one grocery list.
+
+    Items found at only one store go there. Items found at both go to the lower
+    price. Each cart has its own checkout_url. The shopper pays on the store
+    site. This server does not take a card number.
+
+    Args:
+        items: Grocery items with ``name`` and optional quantity/unit/brand/notes.
+        kettle_location_id: Kettle Range ``milwaukee`` or ``elm_grove``.
+        outpost_location_id: Outpost ``capitol``, ``state``, ``bay_view``, or ``mequon``.
+    """
+    try:
+        return await service.start_spanning_checkout(
+            _grocery_items(items),
+            kettle_location_id,
+            outpost_location_id,
+        )
+    except (ValueError, ProviderError) as exc:
+        return {"error": str(exc)}
 
 
 @mcp.tool()

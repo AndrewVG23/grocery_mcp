@@ -7,30 +7,101 @@
 <style>
   body { margin: 0; color: #1c1917; font: 15px/1.4 Georgia, serif; }
   form { display: grid; gap: 0.4rem; }
-  input, select, button { font: inherit; border-radius: 0.5rem; }
-  input, select { border: 1px solid #e7e5e4; padding: 0.55rem 0.7rem; background: white; color: inherit; }
+  input, select, button, textarea { font: inherit; border-radius: 0.5rem; }
+  input, select, textarea { border: 1px solid #e7e5e4; padding: 0.55rem 0.7rem; background: white; color: inherit; }
+  textarea { min-height: 7rem; }
   button { border: 0; background: #1c1917; color: white; padding: 0.55rem 0.8rem; cursor: pointer; }
+  button.fold { display: block; width: 100%; text-align: left; background: transparent; color: inherit; border-bottom: 1px solid #e7e5e4; padding: 0.55rem 0.1rem; }
   p { margin: 0.7rem 0; color: #57534e; }
   ul { list-style: none; margin: 0; padding: 0; }
-  li { padding: 0.55rem 0; border-top: 1px solid #e7e5e4; }
+  li { padding: 0.45rem 0; border-top: 1px solid #e7e5e4; }
   a { color: #1c1917; }
-  span { display: block; color: #57534e; }
+  span, .muted { display: block; color: #57534e; }
+  .tool.is-collapsed .tool-body { display: none; }
+  .row { display: flex; gap: 0.4rem; }
+  .row input, .row select { flex: 1; min-width: 0; }
 </style>
 </head>
 <body>
-<form id="search">
-  <select id="retailer" aria-label="Retailer">
-    <option value="kettle_range">Kettle Range</option>
-    <option value="outpost">Outpost</option>
-  </select>
-  <input id="query" placeholder="Product" aria-label="Product">
-  <button type="submit">Search</button>
-</form>
-<p id="status"></p>
-<ul id="matches"></ul>
+<section class="tool" id="search-tool">
+  <button type="button" class="fold" aria-expanded="true">Search</button>
+  <div class="tool-body">
+    <form id="search">
+      <div class="row">
+        <select id="retailer" aria-label="Retailer">
+          <option value="kettle_range">Kettle Range</option>
+          <option value="outpost">Outpost</option>
+        </select>
+        <input id="query" placeholder="Product" aria-label="Product">
+      </div>
+      <button type="submit">Search</button>
+    </form>
+    <p id="status"></p>
+    <ul id="matches"></ul>
+  </div>
+</section>
+<section class="tool is-collapsed" id="carts-tool">
+  <button type="button" class="fold" aria-expanded="false">Carts</button>
+  <div class="tool-body">
+    <form id="cart-form">
+      <textarea id="items" aria-label="Grocery list">milk
+bread
+eggs</textarea>
+      <button type="submit">Plan both stores</button>
+    </form>
+    <p id="cart-status"></p>
+    <section id="cart-results"></section>
+  </div>
+</section>
+<section class="tool is-collapsed" id="menu-tool">
+  <button type="button" class="fold" aria-expanded="false">Menu</button>
+  <div class="tool-body">
+    <form id="goals">
+      <div class="row">
+        <input id="age" type="number" min="1" max="120" value="35" aria-label="Age">
+        <input id="weight" type="number" min="1" step="0.1" value="80" aria-label="Weight in kilograms">
+        <input id="height" type="number" min="1" step="0.1" value="178" aria-label="Height in centimeters">
+        <select id="sex" aria-label="Sex">
+          <option value="female">Female</option>
+          <option value="male" selected>Male</option>
+        </select>
+        <select id="activity" aria-label="Activity">
+          <option value="sedentary">Sedentary</option>
+          <option value="light">Light</option>
+          <option value="moderate" selected>Moderate</option>
+          <option value="active">Active</option>
+          <option value="very_active">Very active</option>
+        </select>
+      </div>
+      <textarea id="day-1" aria-label="Day 1">breakfast | oats | 1 cup
+breakfast | banana | 1 medium
+lunch | chicken breast | 4 oz
+lunch | brown rice | 1 cup
+dinner | salmon | 4 oz
+dinner | broccoli | 1 cup</textarea>
+      <textarea id="day-2" aria-label="Day 2">breakfast | yogurt | 1 cup
+breakfast | strawberries | 1 cup
+lunch | turkey breast | 4 oz
+lunch | quinoa | 1 cup
+dinner | lean beef | 4 oz
+dinner | spinach | 2 cup</textarea>
+      <textarea id="day-3" aria-label="Day 3">breakfast | eggs | 2 large
+breakfast | whole wheat bread | 2 slice
+lunch | tuna | 3 oz
+lunch | cooked white rice | 1 cup
+dinner | pork tenderloin | 4 oz
+dinner | sweet potato | 1 medium</textarea>
+      <button type="submit">Score this menu</button>
+    </form>
+    <p id="menu-status"></p>
+    <section id="menu-result"></section>
+  </div>
+</section>
 <script>
 const pending = new Map();
+const NUTRITION = "https://docuslide-mcp-production.up.railway.app/mcp";
 let nextId = 1;
+let plannedItems = [];
 
 function ask(method, params) {
   const id = nextId++;
@@ -55,6 +126,109 @@ function reportSize() {
   }, "*");
 }
 
+function foldTools() {
+  for (const section of document.querySelectorAll(".tool")) {
+    const button = section.querySelector(".fold");
+    button.addEventListener("click", () => {
+      const collapsed = section.classList.toggle("is-collapsed");
+      button.setAttribute("aria-expanded", String(!collapsed));
+      reportSize();
+    });
+  }
+}
+
+function itemLines() {
+  return document.querySelector("#items").value.split("\n").map((line) => line.trim()).filter(Boolean)
+    .map((name) => ({ name, quantity: 1 }));
+}
+
+function showCarts(payload) {
+  const box = document.querySelector("#cart-results");
+  const status = document.querySelector("#cart-status");
+  box.replaceChildren();
+  if (!payload || payload.error) {
+    status.textContent = (payload && payload.error) || "No carts to show.";
+    reportSize();
+    return;
+  }
+  const carts = payload.carts || [];
+  status.textContent = carts.length
+    ? carts.length + (carts.some((cart) => cart.checkout_url) ? " carts ready to pay" : " carts planned")
+    : "No store had these items.";
+  for (const cart of carts) {
+    const block = document.createElement("section");
+    const place = cart.location || {};
+    const title = document.createElement("strong");
+    title.textContent = place.name || cart.retailer || "Store";
+    block.append(title);
+    if (place.address) {
+      const address = document.createElement("span");
+      address.textContent = place.address;
+      block.append(address);
+    }
+    const lines = document.createElement("ul");
+    for (const line of cart.lines || []) {
+      const item = document.createElement("li");
+      const name = document.createElement("strong");
+      name.textContent = line.product_name || line.name || "Item";
+      item.append(name);
+      const asked = line.requested_name || (line.name !== line.product_name ? line.name : "");
+      const bits = [];
+      if (line.quantity) bits.push("× " + line.quantity);
+      if (line.price_text) bits.push(line.price_text);
+      if (asked) bits.push("for " + asked);
+      const meta = document.createElement("span");
+      meta.textContent = bits.join(" · ");
+      item.append(meta);
+      if (line.product_url) {
+        const page = document.createElement("a");
+        page.href = line.product_url;
+        page.textContent = "Product page";
+        item.append(page);
+      }
+      lines.append(item);
+    }
+    block.append(lines);
+    if (cart.total_text) {
+      const total = document.createElement("p");
+      total.textContent = "Total " + cart.total_text;
+      block.append(total);
+    }
+    const note = document.createElement("p");
+    note.textContent = "The list above is the cart. A store link stays valid only while that store session is open.";
+    block.append(note);
+    if (cart.checkout_url) {
+      const link = document.createElement("a");
+      link.href = cart.checkout_url;
+      link.textContent = "Pay at this store";
+      block.append(link);
+    }
+    box.append(block);
+  }
+  if ((payload.unmatched || []).length) {
+    const missed = document.createElement("p");
+    missed.textContent = "Not found: " + payload.unmatched.join(", ");
+    box.append(missed);
+  }
+  if (plannedItems.length && !carts.some((cart) => cart.checkout_url)) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = "Fill both carts";
+    button.addEventListener("click", fillCarts);
+    box.append(button);
+  }
+  reportSize();
+}
+
+async function fillCarts() {
+  document.querySelector("#cart-status").textContent = "Filling both carts…";
+  const result = await ask("tools/call", {
+    name: "start_grocery_checkouts",
+    arguments: { items: plannedItems },
+  });
+  showCarts(dataOf(result));
+}
+
 function showMatches(payload) {
   const list = document.querySelector("#matches");
   const status = document.querySelector("#status");
@@ -68,19 +242,160 @@ function showMatches(payload) {
   status.textContent = matches.length ? matches.length + " products" : "No products matched.";
   for (const match of matches) {
     const item = document.createElement("li");
-    const link = document.createElement("a");
-    link.href = match.product_url;
-    link.target = "_blank";
-    link.rel = "noreferrer";
-    link.textContent = match.name || "Product";
+    const name = document.createElement("strong");
+    name.textContent = match.name || "Product";
     const meta = document.createElement("span");
     const bits = [match.brand, match.price_text, match.available === false ? "Unavailable" : ""].filter(Boolean);
     meta.textContent = bits.join(" · ");
-    item.append(link, meta);
+    item.append(name, meta);
+    if (match.product_url) {
+      const link = document.createElement("a");
+      link.href = match.product_url;
+      link.textContent = "Product page";
+      item.append(link);
+    }
     list.append(item);
   }
   reportSize();
 }
+
+function parseDay(id, label) {
+  const meals = {};
+  for (const line of document.querySelector(id).value.split("\n")) {
+    const parts = line.split("|").map((part) => part.trim());
+    if (parts.length < 3 || !parts[1]) continue;
+    const meal = parts[0] || "meal";
+    if (!meals[meal]) meals[meal] = [];
+    meals[meal].push({ food: parts[1], portion: parts[2] });
+  }
+  return {
+    day: label,
+    meals: Object.entries(meals).map(([name, ingredients]) => ({
+      name,
+      dishes: [{ name, servings: 1, eaten: 1, ingredients }],
+    })),
+  };
+}
+
+function showMenu(payload) {
+  const box = document.querySelector("#menu-result");
+  const status = document.querySelector("#menu-status");
+  box.replaceChildren();
+  if (!payload || payload.error) {
+    status.textContent = (payload && payload.error) || "The menu could not be scored.";
+    reportSize();
+    return;
+  }
+  const assessment = payload.assessment || {};
+  const percents = assessment.percent_of_target || {};
+  status.textContent = payload.days_analyzed
+    ? payload.days_analyzed + " days, "
+      + (assessment.basis === "personal_dri" ? "against your goals" : "against the label reference")
+    : "Menu scored";
+  const list = document.createElement("ul");
+  for (const key of Object.keys(percents).sort((a, b) => percents[a] - percents[b])) {
+    const item = document.createElement("li");
+    item.textContent = key.replaceAll("_", " ") + ": " + percents[key] + "% of goal";
+    list.append(item);
+  }
+  for (const row of assessment.over_limit || []) {
+    const item = document.createElement("li");
+    item.textContent = String(row.nutrient || "").replaceAll("_", " ") + ": " + row.percent_of_limit + "% of the limit";
+    list.append(item);
+  }
+  box.append(list);
+  const shop = payload.shopping_list || [];
+  if (shop.length) {
+    const heading = document.createElement("strong");
+    heading.textContent = "Shopping list";
+    const items = document.createElement("ul");
+    for (const row of shop) {
+      const item = document.createElement("li");
+      item.textContent = row.food + " · " + row.grams + " g";
+      items.append(item);
+    }
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = "Plan carts for this list";
+    button.addEventListener("click", () => shopList(shop));
+    box.append(heading, items, button);
+  }
+  reportSize();
+}
+
+function shopList(rows) {
+  plannedItems = rows.map((row) => ({ name: row.food, quantity: 1, notes: row.grams + " g" }));
+  document.querySelector("#items").value = plannedItems.map((item) => item.name).join("\n");
+  const carts = document.querySelector("#carts-tool");
+  carts.classList.remove("is-collapsed");
+  carts.querySelector(".fold").setAttribute("aria-expanded", "true");
+  document.querySelector("#cart-form").requestSubmit();
+}
+
+document.querySelector("#search").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const query = document.querySelector("#query").value.trim();
+  if (!query) return;
+  document.querySelector("#status").textContent = "Searching…";
+  const result = await ask("tools/call", {
+    name: "search_grocery_products",
+    arguments: { retailer: document.querySelector("#retailer").value, query, limit: 5 },
+  });
+  showMatches(dataOf(result));
+});
+
+document.querySelector("#cart-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  plannedItems = itemLines();
+  if (!plannedItems.length) return;
+  document.querySelector("#cart-status").textContent = "Matching both stores…";
+  const result = await ask("tools/call", {
+    name: "plan_grocery_carts",
+    arguments: { items: plannedItems },
+  });
+  showCarts(dataOf(result));
+});
+
+document.querySelector("#goals").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const status = document.querySelector("#menu-status");
+  status.textContent = "Scoring the menu against those goals…";
+  const days = [parseDay("#day-1", "Day 1"), parseDay("#day-2", "Day 2"), parseDay("#day-3", "Day 3")]
+    .filter((day) => day.meals.length);
+  if (!days.length) {
+    status.textContent = "Add at least one meal line.";
+    return;
+  }
+  const profile = await ask("tools/call", {
+    url: NUTRITION,
+    name: "set_profile",
+      arguments: {
+      age: Number(document.querySelector("#age").value),
+      sex: document.querySelector("#sex").value,
+      activity: document.querySelector("#activity").value,
+      weight_kg: Number(document.querySelector("#weight").value),
+      height_cm: Number(document.querySelector("#height").value),
+    },
+  });
+  const set = dataOf(profile);
+  if (set.error) {
+    status.textContent = set.error;
+    return;
+  }
+  const result = await ask("tools/call", {
+    url: NUTRITION,
+    name: "analyze_plan",
+    arguments: { days, include_shopping_list: true },
+  });
+  showMenu(dataOf(result));
+});
+
+document.addEventListener("click", (event) => {
+  const link = event.target.closest("a");
+  if (!link) return;
+  event.preventDefault();
+  ask("ui/open-link", { url: link.href });
+});
 
 window.addEventListener("message", (event) => {
   const message = event.data;
@@ -96,29 +411,19 @@ window.addEventListener("message", (event) => {
     const args = (message.params && message.params.arguments) || {};
     if (args.retailer) document.querySelector("#retailer").value = args.retailer;
     if (args.query) document.querySelector("#query").value = args.query;
+    if (Array.isArray(args.items)) {
+      plannedItems = args.items;
+      document.querySelector("#items").value = args.items.map((item) => item.name || item.item || "").filter(Boolean).join("\n");
+    }
   }
-  if (message.method === "ui/notifications/tool-result") showMatches(dataOf(message.params));
+  if (message.method === "ui/notifications/tool-result") {
+    const data = dataOf(message.params);
+    if (data.carts) showCarts(data);
+    else if (data.matches) showMatches(data);
+  }
 });
 
-document.querySelector("#search").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const query = document.querySelector("#query").value.trim();
-  if (!query) return;
-  document.querySelector("#status").textContent = "Searching…";
-  const result = await ask("tools/call", {
-    name: "search_grocery_products",
-    arguments: { retailer: document.querySelector("#retailer").value, query, limit: 5 },
-  });
-  showMatches(dataOf(result));
-});
-
-document.addEventListener("click", (event) => {
-  const link = event.target.closest("a");
-  if (!link) return;
-  event.preventDefault();
-  ask("ui/open-link", { url: link.href });
-});
-
+foldTools();
 ask("ui/initialize", {
   protocolVersion: "2026-01-26",
   appInfo: { name: "grocery-products", version: "0.1.1" },

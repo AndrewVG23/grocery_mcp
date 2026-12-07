@@ -193,6 +193,67 @@ class _OutpostProvider(StubProvider):
         }
 
 
+class _KettleChoice(StubProvider):
+    async def search(self, item, location_id=None, limit=5):
+        if item.name == "bread":
+            return []
+        match = (await super().search(item, location_id=location_id, limit=limit))[0]
+        match.price = 2.0 if item.name == "eggs" else 4.0
+        match.price_text = "$2.00" if item.name == "eggs" else "$4.00"
+        return [match]
+
+    async def start_pickup_cart(self, location_id, products):
+        return {
+            "checkout_url": "https://shop.kettlerangemeats.com/checkout?ex_access_token=span",
+            "total_text": "$6.00",
+            "lines": [
+                {
+                    "requested_name": product["requested_name"],
+                    "product_name": product["product_name"],
+                    "quantity": product["quantity"],
+                    "price_text": product["price_text"],
+                }
+                for product in products
+            ],
+            "skipped": [],
+        }
+
+
+class _OutpostChoice(_OutpostProvider):
+    async def search(self, item, location_id=None, limit=5):
+        if item.name == "milk":
+            return []
+        matches = await super().search(item, location_id=location_id, limit=limit)
+        matches[0].price = 5.0 if item.name == "eggs" else 3.0
+        matches[0].price_text = "$5.00" if item.name == "eggs" else "$3.00"
+        return matches
+
+
+async def test_one_list_fills_a_cart_at_each_store():
+    service = ShoppingListService(
+        {
+            RetailerId.KETTLE_RANGE: _KettleChoice(),
+            RetailerId.OUTPOST: _OutpostChoice(),
+        }
+    )
+    items = [
+        GroceryItem(name="milk"),
+        GroceryItem(name="bread"),
+        GroceryItem(name="eggs"),
+    ]
+    plan = await service.plan_carts(items)
+    by_store = {cart["retailer"]: [line["name"] for line in cart["lines"]] for cart in plan["carts"]}
+    assert by_store["kettle_range"] == ["milk", "eggs"]
+    assert by_store["outpost"] == ["bread"]
+    assert plan["unmatched"] == []
+
+    started = await service.start_spanning_checkout(items)
+    urls = {cart["retailer"]: cart["checkout_url"] for cart in started["carts"]}
+    assert urls["kettle_range"].endswith("ex_access_token=span")
+    assert "/outpost-cart/" in urls["outpost"]
+    assert started["errors"] == []
+
+
 async def test_outpost_checkout_fills_the_shoppers_store_tab():
     service = ShoppingListService({RetailerId.OUTPOST: _OutpostProvider()})
     checkout = await service.start_checkout(

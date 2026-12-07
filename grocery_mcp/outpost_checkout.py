@@ -58,11 +58,11 @@ body {{ font-family: system-ui, sans-serif; max-width: 42rem; margin: 2rem auto;
 </head>
 <body>
 <h1>{store}</h1>
-<p>This checkout link has expired. Start a new checkout to get a filled cart.</p>
-<h2>Items</h2>
+<h2>What was in this cart</h2>
 <ul>
-{''.join(rows)}
+{''.join(rows) or "<li>No items were recorded.</li>"}
 </ul>
+<p>The store session for this link has expired, so the store page cannot open the cart. The items above are what it held. Start checkout again for a new cart.</p>
 </body>
 </html>
 """
