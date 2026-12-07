@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Grocery</title>
+<style>
+  body { margin: 0; color: #1c1917; font: 15px/1.4 Georgia, serif; }
+  form { display: grid; gap: 0.4rem; }
+  input, select, button { font: inherit; border-radius: 0.5rem; }
+  input, select { border: 1px solid #e7e5e4; padding: 0.55rem 0.7rem; background: white; color: inherit; }
+  button { border: 0; background: #1c1917; color: white; padding: 0.55rem 0.8rem; cursor: pointer; }
+  p { margin: 0.7rem 0; color: #57534e; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  li { padding: 0.55rem 0; border-top: 1px solid #e7e5e4; }
+  a { color: #1c1917; }
+  span { display: block; color: #57534e; }
+</style>
+</head>
+<body>
+<form id="search">
+  <select id="retailer" aria-label="Retailer">
+    <option value="kettle_range">Kettle Range</option>
+    <option value="outpost">Outpost</option>
+  </select>
+  <input id="query" placeholder="Product" aria-label="Product">
+  <button type="submit">Search</button>
+</form>
+<p id="status"></p>
+<ul id="matches"></ul>
+<script>
+const pending = new Map();
+let nextId = 1;
+
+function ask(method, params) {
+  const id = nextId++;
+  return new Promise((resolve, reject) => {
+    pending.set(id, { resolve, reject });
+    parent.postMessage({ jsonrpc: "2.0", id, method, params }, "*");
+  });
+}
+
+function dataOf(result) {
+  if (result && result.structuredContent) return result.structuredContent;
+  const block = ((result && result.content) || []).find((item) => item.type === "text");
+  if (!block || !block.text) return {};
+  try { return JSON.parse(block.text); } catch (error) { return { error: block.text }; }
+}
+
+function reportSize() {
+  parent.postMessage({
+    jsonrpc: "2.0",
+    method: "ui/notifications/size-changed",
+    params: { width: document.documentElement.clientWidth, height: document.documentElement.scrollHeight },
+  }, "*");
+}
+
+function showMatches(payload) {
+  const list = document.querySelector("#matches");
+  const status = document.querySelector("#status");
+  list.replaceChildren();
+  if (!payload || payload.error) {
+    status.textContent = (payload && payload.error) || "No products to show.";
+    reportSize();
+    return;
+  }
+  const matches = payload.matches || [];
+  status.textContent = matches.length ? matches.length + " products" : "No products matched.";
+  for (const match of matches) {
+    const item = document.createElement("li");
+    const link = document.createElement("a");
+    link.href = match.product_url;
+    link.target = "_blank";
+    link.rel = "noreferrer";
+    link.textContent = match.name || "Product";
+    const meta = document.createElement("span");
+    const bits = [match.brand, match.price_text, match.available === false ? "Unavailable" : ""].filter(Boolean);
+    meta.textContent = bits.join(" · ");
+    item.append(link, meta);
+    list.append(item);
+  }
+  reportSize();
+}
+
+window.addEventListener("message", (event) => {
+  const message = event.data;
+  if (!message || message.jsonrpc !== "2.0") return;
+  if (message.id && pending.has(message.id)) {
+    const waiter = pending.get(message.id);
+    pending.delete(message.id);
+    if (message.error) waiter.reject(new Error(message.error.message || "Request failed"));
+    else waiter.resolve(message.result);
+    return;
+  }
+  if (message.method === "ui/notifications/tool-input") {
+    const args = (message.params && message.params.arguments) || {};
+    if (args.retailer) document.querySelector("#retailer").value = args.retailer;
+    if (args.query) document.querySelector("#query").value = args.query;
+  }
+  if (message.method === "ui/notifications/tool-result") showMatches(dataOf(message.params));
+});
+
+document.querySelector("#search").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const query = document.querySelector("#query").value.trim();
+  if (!query) return;
+  document.querySelector("#status").textContent = "Searching…";
+  const result = await ask("tools/call", {
+    name: "search_grocery_products",
+    arguments: { retailer: document.querySelector("#retailer").value, query, limit: 5 },
+  });
+  showMatches(dataOf(result));
+});
+
+document.addEventListener("click", (event) => {
+  const link = event.target.closest("a");
+  if (!link) return;
+  event.preventDefault();
+  ask("ui/open-link", { url: link.href });
+});
+
+ask("ui/initialize", {
+  protocolVersion: "2026-01-26",
+  appInfo: { name: "grocery-products", version: "0.1.1" },
+  appCapabilities: { availableDisplayModes: ["inline"] },
+}).then(() => {
+  parent.postMessage({ jsonrpc: "2.0", method: "ui/notifications/initialized" }, "*");
+  reportSize();
+});
+</script>
+</body>
+</html>

@@ -7,9 +7,11 @@ from grocery_mcp import __version__
 from grocery_mcp.models import (
     GroceryHandoff,
     GroceryOrderTemplate,
+    GrocerySchedule,
     HandoffRequest,
     ProductMatch,
     RetailerLocation,
+    ScheduleRequest,
     TemplateRequest,
 )
 from grocery_mcp.providers.base import ProviderError
@@ -95,3 +97,24 @@ async def create_template_handoff(template_id: str) -> GroceryHandoff:
     if handoff is None:
         raise HTTPException(status_code=404, detail="template not found")
     return handoff
+
+
+@router.post("/v1/schedules", response_model=GrocerySchedule, status_code=201)
+async def create_schedule(request: ScheduleRequest) -> GrocerySchedule:
+    try:
+        return await service.create_schedule(request)
+    except ProviderError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/v1/schedules", response_model=list[GrocerySchedule])
+async def list_schedules() -> list[GrocerySchedule]:
+    return await service.list_schedules()
+
+
+@router.post("/v1/schedules/{schedule_id}/cancel", response_model=GrocerySchedule)
+async def cancel_schedule(schedule_id: str) -> GrocerySchedule:
+    schedule = await service.cancel_schedule(schedule_id)
+    if schedule is None:
+        raise HTTPException(status_code=404, detail="schedule not found")
+    return schedule

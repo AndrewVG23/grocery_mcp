@@ -8,6 +8,7 @@ from fastmcp import FastMCP
 from fastmcp.tools.tool import ToolResult
 from fastmcp.utilities.types import File
 
+from grocery_mcp.app_ui import APP_MIME, PRODUCTS_UI, products_html
 from grocery_mcp.auth import build_http_auth
 from grocery_mcp.directory_pages import register_directory_pages
 from grocery_mcp.menus.pdf import MenuLayoutError
@@ -17,6 +18,7 @@ from grocery_mcp.models import (
     GroceryItem,
     HandoffRequest,
     RetailerId,
+    ScheduleRequest,
     TemplateRequest,
     browser_cart_session,
 )
@@ -37,6 +39,8 @@ mcp = FastMCP(
         "render_menu_pdf with that checkout_url. The PDF file includes that live cart "
         "link. Do not expect a stored link. create_grocery_handoff returns "
         "product links and does not fill a cart. "
+        "A saved template can run every week with schedule_grocery_template. "
+        "That run refreshes product links and does not check out. "
         "Always show unmatched items, prices, and availability. Never substitute a different "
         "product category just to produce a result."
     ),
@@ -50,7 +54,7 @@ async def find_grocery_retailers() -> dict[str, Any]:
     return {"retailers": [location.model_dump(mode="json") for location in await service.retailers()]}
 
 
-@mcp.tool()
+@mcp.tool(meta={"ui": {"resourceUri": PRODUCTS_UI, "visibility": ["model", "app"]}})
 async def search_grocery_products(
     retailer: str,
     query: str,
@@ -203,6 +207,57 @@ async def create_handoff_from_template(template_id: str) -> dict[str, Any]:
     return handoff.model_dump(mode="json")
 
 
+@mcp.tool()
+async def schedule_grocery_template(
+    template_id: str,
+    name: str,
+    weekday: str,
+    time: str,
+    timezone: str = "America/Chicago",
+) -> dict[str, Any]:
+    """Run a saved grocery list every week at a local weekday and time.
+
+    The run refreshes product links for the template. It does not fill a cart,
+    open checkout, or charge a card. The shopper still opens the handoff.
+
+    Args:
+        template_id: Id from create_grocery_order_template.
+        name: Label for this weekly run.
+        weekday: A day name, such as sunday.
+        time: Local time as HH:MM on a 24-hour clock.
+        timezone: IANA timezone. Defaults to America/Chicago.
+    """
+    try:
+        schedule = await service.create_schedule(
+            ScheduleRequest(
+                template_id=template_id,
+                name=name,
+                weekday=weekday,
+                time=time,
+                timezone=timezone,
+            )
+        )
+    except (ValueError, ProviderError) as exc:
+        return {"error": str(exc)}
+    return schedule.model_dump(mode="json")
+
+
+@mcp.tool()
+async def list_grocery_schedules() -> dict[str, Any]:
+    """List weekly grocery schedules, including the latest handoff from each run."""
+    schedules = await service.list_schedules()
+    return {"schedules": [schedule.model_dump(mode="json") for schedule in schedules]}
+
+
+@mcp.tool()
+async def cancel_grocery_schedule(schedule_id: str) -> dict[str, Any]:
+    """Stop a weekly grocery schedule. Saved templates stay available."""
+    schedule = await service.cancel_schedule(schedule_id)
+    if schedule is None:
+        return {"error": "schedule not found"}
+    return schedule.model_dump(mode="json")
+
+
 def _grocery_items(items: list[dict[str, Any]]) -> list[GroceryItem]:
     parsed: list[GroceryItem] = []
     for raw in items:
@@ -277,6 +332,16 @@ async def render_menu_pdf(
         ],
         structured_content=summary,
     )
+
+
+@mcp.resource(
+    PRODUCTS_UI,
+    name="Grocery products",
+    description="Search a store catalog and open product pages.",
+    mime_type=APP_MIME,
+)
+def products_widget() -> str:
+    return products_html()
 
 
 register_directory_pages(mcp)

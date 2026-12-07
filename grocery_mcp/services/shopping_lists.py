@@ -3,8 +3,12 @@ from __future__ import annotations
 
 import asyncio
 from collections import OrderedDict
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
+from grocery_mcp.database import (
+    list_schedules as load_schedules,
+)
 from grocery_mcp.database import (
     list_templates as load_templates,
 )
@@ -12,6 +16,7 @@ from grocery_mcp.database import (
     load_handoff,
     load_template,
     save_handoff,
+    save_schedule,
     save_template,
 )
 from grocery_mcp.directory_pages import public_host
@@ -21,16 +26,19 @@ from grocery_mcp.models import (
     GroceryHandoff,
     GroceryItem,
     GroceryOrderTemplate,
+    GrocerySchedule,
     HandoffRequest,
     ItemResult,
     RetailerId,
     RetailerLocation,
+    ScheduleRequest,
     TemplateRequest,
     browser_cart_session,
 )
 from grocery_mcp.outpost_checkout import save_outpost_cart, save_outpost_session, shop_checkout_path
 from grocery_mcp.providers import KettleRangeProvider, OutpostProvider
 from grocery_mcp.providers.base import ProviderError, RetailerProvider
+from grocery_mcp.schedule import following_week, next_occurrence
 
 
 def normalize_items(items: list[GroceryItem]) -> list[GroceryItem]:
@@ -66,6 +74,7 @@ class ShoppingListService:
         }
         self._handoffs: dict[str, GroceryHandoff] = {}
         self._templates: dict[str, GroceryOrderTemplate] = {}
+        self._schedules: dict[str, GrocerySchedule] = {}
 
     async def retailers(self) -> list[RetailerLocation]:
         locations: list[RetailerLocation] = []
@@ -355,6 +364,96 @@ class ShoppingListService:
         if template is None:
             return None
         return await self.create_handoff(template.handoff_request())
+
+    async def create_schedule(self, request: ScheduleRequest) -> GrocerySchedule:
+        template = await self.get_template(request.template_id)
+        if template is None:
+            raise ProviderError("template not found")
+        try:
+            upcoming = next_occurrence(request.weekday, request.time, request.timezone)
+        except ValueError as exc:
+            raise ProviderError(str(exc)) from exc
+        schedule = GrocerySchedule(
+            id=str(uuid4()),
+            template_id=template.id,
+            name=request.name,
+            weekday=request.weekday.strip().lower(),
+            time=request.time.strip(),
+            timezone=request.timezone.strip(),
+            next_run_at=upcoming,
+        )
+        self._schedules[schedule.id] = schedule
+        await save_schedule(schedule.id, schedule.model_dump(mode="json"))
+        return schedule
+
+    async def list_schedules(self) -> list[GrocerySchedule]:
+        persisted = [
+            GrocerySchedule.model_validate(payload) for payload in await load_schedules()
+        ]
+        combined = {schedule.id: schedule for schedule in persisted}
+        combined.update(self._schedules)
+        return sorted(combined.values(), key=lambda schedule: schedule.created_at, reverse=True)
+
+    async def cancel_schedule(self, schedule_id: str) -> GrocerySchedule | None:
+        schedule = next(
+            (item for item in await self.list_schedules() if item.id == schedule_id),
+            None,
+        )
+        if schedule is None:
+            return None
+        cancelled = schedule.model_copy(update={"enabled": False})
+        self._schedules[cancelled.id] = cancelled
+        await save_schedule(cancelled.id, cancelled.model_dump(mode="json"))
+        return cancelled
+
+    async def run_due_schedules(self, now: datetime | None = None) -> list[GrocerySchedule]:
+        """Refresh product links for schedules whose time has arrived.
+
+        A run does not fill a cart or take payment. The shopper still opens the handoff.
+        """
+        current = now or datetime.now(UTC)
+        if current.tzinfo is None:
+            current = current.replace(tzinfo=UTC)
+        finished: list[GrocerySchedule] = []
+        for schedule in await self.list_schedules():
+            if not schedule.enabled or schedule.next_run_at > current:
+                continue
+            try:
+                handoff = await self.create_handoff_from_template(schedule.template_id)
+            except ProviderError as exc:
+                updated = schedule.model_copy(
+                    update={
+                        "last_run_at": current,
+                        "last_error": str(exc),
+                        "next_run_at": current + timedelta(hours=1),
+                    }
+                )
+            else:
+                if handoff is None:
+                    updated = schedule.model_copy(
+                        update={
+                            "last_run_at": current,
+                            "last_error": "template not found",
+                            "next_run_at": current + timedelta(hours=1),
+                        }
+                    )
+                else:
+                    updated = schedule.model_copy(
+                        update={
+                            "last_run_at": current,
+                            "last_handoff_id": handoff.id,
+                            "last_error": None,
+                            "next_run_at": following_week(schedule.next_run_at),
+                        }
+                    )
+                    while updated.next_run_at <= current:
+                        updated = updated.model_copy(
+                            update={"next_run_at": following_week(updated.next_run_at)}
+                        )
+            self._schedules[updated.id] = updated
+            await save_schedule(updated.id, updated.model_dump(mode="json"))
+            finished.append(updated)
+        return finished
 
 
 service = ShoppingListService()

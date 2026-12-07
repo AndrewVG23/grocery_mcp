@@ -35,7 +35,7 @@ build-backend = "setuptools.build_meta"
 include = ["grocery_mcp*"]
 
 [tool.setuptools.package-data]
-grocery_mcp = ["menus/template.html", "menus/fonts/*.woff2"]
+grocery_mcp = ["menus/template.html", "menus/fonts/*.woff2", "widgets/*.html"]
 
 [tool.ruff]
 line-length = 100

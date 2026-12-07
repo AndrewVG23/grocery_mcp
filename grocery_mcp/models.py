@@ -101,6 +101,34 @@ class GroceryOrderTemplate(BaseModel):
         )
 
 
+class ScheduleRequest(BaseModel):
+    template_id: str = Field(min_length=1, max_length=80)
+    name: str = Field(min_length=1, max_length=120)
+    weekday: str = Field(min_length=3, max_length=9)
+    time: str = Field(min_length=4, max_length=5)
+    timezone: str = Field(default="America/Chicago", min_length=1, max_length=64)
+
+    @field_validator("name", "weekday", "timezone")
+    @classmethod
+    def clean_schedule_text(cls, value: str) -> str:
+        return " ".join(value.split())
+
+
+class GrocerySchedule(BaseModel):
+    id: str
+    template_id: str
+    name: str
+    weekday: str
+    time: str
+    timezone: str = "America/Chicago"
+    enabled: bool = True
+    next_run_at: datetime
+    last_run_at: datetime | None = None
+    last_handoff_id: str | None = None
+    last_error: str | None = None
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+
 class BrowserCartSession(BaseModel):
     """How a product link behaves in the shopper's own browser."""
 
